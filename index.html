@@ -1,0 +1,1637 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ML System Design: Модерация контента Ozon</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<style>
+:root {
+  --primary: #2563eb;
+  --primary-light: #3b82f6;
+  --primary-dark: #1d4ed8;
+  --green: #16a34a;
+  --green-light: #22c55e;
+  --green-bg: #f0fdf4;
+  --red: #dc2626;
+  --red-light: #ef4444;
+  --red-bg: #fef2f2;
+  --bg: #f8fafc;
+  --bg-card: #ffffff;
+  --bg-sidebar: #f1f5f9;
+  --text: #1e293b;
+  --text-secondary: #64748b;
+  --text-muted: #94a3b8;
+  --border: #e2e8f0;
+  --shadow: 0 1px 3px rgba(0,0,0,0.1);
+  --shadow-lg: 0 10px 25px rgba(0,0,0,0.1);
+  --radius: 12px;
+  --sidebar-w: 280px;
+  --progress-h: 3px;
+}
+[data-theme="dark"] {
+  --primary: #3b82f6;
+  --primary-light: #60a5fa;
+  --primary-dark: #2563eb;
+  --green: #22c55e;
+  --green-light: #4ade80;
+  --green-bg: #052e16;
+  --red: #ef4444;
+  --red-light: #f87171;
+  --red-bg: #450a0a;
+  --bg: #0f172a;
+  --bg-card: #1e293b;
+  --bg-sidebar: #1e293b;
+  --text: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --border: #334155;
+  --shadow: 0 1px 3px rgba(0,0,0,0.3);
+  --shadow-lg: 0 10px 25px rgba(0,0,0,0.4);
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; font-size: 16px; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.7;
+  transition: background 0.3s, color 0.3s;
+}
+#progress-bar {
+  position: fixed; top: 0; left: 0; height: var(--progress-h);
+  background: linear-gradient(90deg, var(--primary), var(--green));
+  z-index: 1000; transition: width 0.1s;
+}
+/* Sidebar */
+.sidebar {
+  position: fixed; top: 0; left: 0; width: var(--sidebar-w); height: 100vh;
+  background: var(--bg-sidebar); border-right: 1px solid var(--border);
+  overflow-y: auto; z-index: 100; padding: 20px 0;
+  transition: transform 0.3s, background 0.3s;
+}
+.sidebar-header {
+  padding: 10px 20px 20px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
+}
+.sidebar-header h2 { font-size: 1rem; color: var(--primary); }
+.sidebar-header p { font-size: 0.75rem; color: var(--text-muted); }
+.sidebar nav a {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 20px; color: var(--text-secondary);
+  text-decoration: none; font-size: 0.85rem;
+  border-left: 3px solid transparent; transition: all 0.2s;
+}
+.sidebar nav a:hover { background: var(--border); color: var(--text); }
+.sidebar nav a.active {
+  color: var(--primary); border-left-color: var(--primary);
+  background: rgba(37,99,235,0.08); font-weight: 600;
+}
+.sidebar nav a .nav-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: var(--border); font-size: 0.75rem; font-weight: 700;
+  flex-shrink: 0;
+}
+.sidebar nav a.active .nav-num { background: var(--primary); color: #fff; }
+/* Theme toggle */
+.theme-toggle {
+  position: fixed; top: 15px; right: 20px; z-index: 200;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 50%; width: 44px; height: 44px;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  font-size: 1.2rem; box-shadow: var(--shadow); transition: all 0.3s;
+}
+.theme-toggle:hover { transform: scale(1.1); }
+/* Mobile menu */
+.menu-toggle {
+  display: none; position: fixed; top: 15px; left: 15px; z-index: 200;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 8px; width: 44px; height: 44px; cursor: pointer;
+  font-size: 1.3rem; box-shadow: var(--shadow);
+  align-items: center; justify-content: center;
+}
+/* Main content */
+.main { margin-left: var(--sidebar-w); padding: 40px 60px 100px; max-width: 900px; }
+.section { margin-bottom: 70px; scroll-margin-top: 20px; }
+.section-label {
+  display: inline-block; font-size: 0.75rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 1px; color: var(--primary);
+  margin-bottom: 8px;
+}
+.section h2 {
+  font-size: 1.8rem; font-weight: 800; margin-bottom: 16px;
+  color: var(--text); line-height: 1.3;
+}
+.section h3 { font-size: 1.2rem; font-weight: 700; margin: 28px 0 12px; color: var(--text); }
+.section p, .section li { color: var(--text-secondary); margin-bottom: 10px; }
+.section ul, .section ol { padding-left: 24px; margin-bottom: 16px; }
+.section li { margin-bottom: 6px; }
+/* Cards */
+.card {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 24px; margin: 20px 0;
+  box-shadow: var(--shadow);
+}
+.card h4 { font-size: 1rem; font-weight: 700; margin-bottom: 10px; }
+/* Info boxes */
+.info-box {
+  border-radius: var(--radius); padding: 16px 20px; margin: 16px 0;
+  font-size: 0.9rem; line-height: 1.6;
+}
+.info-box.tip { background: var(--green-bg); border-left: 4px solid var(--green); }
+.info-box.warning { background: var(--red-bg); border-left: 4px solid var(--red); }
+.info-box strong { display: block; margin-bottom: 4px; }
+/* Tabs */
+.tabs { margin: 24px 0; }
+.tab-buttons { display: flex; gap: 0; margin-bottom: 0; }
+.tab-btn {
+  padding: 10px 24px; border: 1px solid var(--border);
+  background: var(--bg); cursor: pointer; font-size: 0.85rem;
+  font-weight: 600; transition: all 0.2s; color: var(--text-secondary);
+}
+.tab-btn:first-child { border-radius: var(--radius) 0 0 0; }
+.tab-btn:last-child { border-radius: 0 var(--radius) 0 0; }
+.tab-btn.active-good { background: var(--green); color: #fff; border-color: var(--green); }
+.tab-btn.active-bad { background: var(--red); color: #fff; border-color: var(--red); }
+.tab-content {
+  display: none; border: 1px solid var(--border); border-top: none;
+  border-radius: 0 0 var(--radius) var(--radius);
+  padding: 20px; background: var(--bg-card);
+}
+.tab-content.active { display: block; }
+/* Chat bubbles */
+.chat { display: flex; flex-direction: column; gap: 12px; padding: 10px 0; }
+.chat-msg { display: flex; gap: 10px; max-width: 85%; animation: fadeIn 0.3s; }
+.chat-msg.interviewer { align-self: flex-start; }
+.chat-msg.candidate { align-self: flex-end; flex-direction: row-reverse; }
+.chat-avatar {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 0.8rem; font-weight: 700; color: #fff;
+}
+.interviewer .chat-avatar { background: var(--primary); }
+.candidate .chat-avatar { background: var(--green); }
+.bad-example .candidate .chat-avatar { background: var(--red); }
+.chat-bubble {
+  padding: 12px 16px; border-radius: 16px;
+  font-size: 0.9rem; line-height: 1.5;
+  position: relative;
+}
+.interviewer .chat-bubble {
+  background: var(--primary); color: #fff;
+  border-bottom-left-radius: 4px;
+}
+.candidate .chat-bubble {
+  background: var(--green-bg); color: var(--text);
+  border: 1px solid rgba(22,163,74,0.2);
+  border-bottom-right-radius: 4px;
+}
+.bad-example .candidate .chat-bubble {
+  background: var(--red-bg); border-color: rgba(220,38,38,0.2);
+}
+.chat-name { font-size: 0.7rem; font-weight: 700; margin-bottom: 4px; opacity: 0.8; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+/* SVG diagrams */
+.diagram-container {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 24px; margin: 24px 0;
+  overflow-x: auto; box-shadow: var(--shadow);
+}
+.diagram-container svg text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+/* Formula */
+.formula-block {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 20px; margin: 16px 0;
+  text-align: center; overflow-x: auto;
+}
+/* Checklist */
+.checklist { list-style: none; padding: 0; }
+.checklist li {
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  font-size: 0.9rem;
+}
+.checklist li::before {
+  content: ''; width: 20px; height: 20px; border-radius: 4px;
+  border: 2px solid var(--border); flex-shrink: 0; transition: all 0.2s;
+}
+.checklist li.checked::before {
+  background: var(--green); border-color: var(--green);
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 16 16' fill='white' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M13.78 4.22a.75.75 0 010 1.06l-7.25 7.25a.75.75 0 01-1.06 0L2.22 9.28a.75.75 0 011.06-1.06L6 10.94l6.72-6.72a.75.75 0 011.06 0z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center; background-size: 14px;
+}
+/* Collapsible */
+details {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); margin: 16px 0;
+}
+details summary {
+  padding: 14px 20px; cursor: pointer; font-weight: 600;
+  font-size: 0.95rem; list-style: none;
+}
+details summary::before { content: '▸ '; color: var(--primary); }
+details[open] summary::before { content: '▾ '; }
+details > div { padding: 0 20px 20px; }
+/* Responsive */
+@media (max-width: 900px) {
+  .sidebar { transform: translateX(-100%); }
+  .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-lg); }
+  .menu-toggle { display: flex; }
+  .main { margin-left: 0; padding: 60px 20px 80px; }
+  .chat-msg { max-width: 95%; }
+}
+@media (max-width: 600px) {
+  .section h2 { font-size: 1.4rem; }
+  .tab-btn { padding: 8px 14px; font-size: 0.8rem; }
+}
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--text-muted); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="progress-bar" style="width:0%"></div>
+
+<button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')" aria-label="Menu">☰</button>
+
+<button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme">🌙</button>
+
+<aside class="sidebar">
+  <div class="sidebar-header">
+    <h2>ML System Design</h2>
+    <p>Модерация контента Ozon</p>
+  </div>
+  <nav>
+    <a href="#sec0"><span class="nav-num">0</span>Введение</a>
+    <a href="#sec1"><span class="nav-num">1</span>Уточнение задачи</a>
+    <a href="#sec2"><span class="nav-num">2</span>Метрики</a>
+    <a href="#sec3"><span class="nav-num">3</span>Данные</a>
+    <a href="#sec4"><span class="nav-num">4</span>Feature Engineering</a>
+    <a href="#sec5"><span class="nav-num">5</span>Модель</a>
+    <a href="#sec6"><span class="nav-num">6</span>Обучение и оценка</a>
+    <a href="#sec7"><span class="nav-num">7</span>Деплой и сервинг</a>
+    <a href="#sec8"><span class="nav-num">8</span>Мониторинг</a>
+    <a href="#sec9"><span class="nav-num">9</span>Советы и чеклист</a>
+  </nav>
+</aside>
+
+<main class="main">
+
+<!-- ===== SECTION 0: INTRO ===== -->
+<section class="section" id="sec0">
+  <span class="section-label">Шаг 0</span>
+  <h2>Введение: ML System Design интервью</h2>
+  <p>ML System Design (MLSD) — это формат собеседования, в котором кандидату предлагается спроектировать end-to-end систему машинного обучения для решения реальной бизнес-задачи. В отличие от классического coding-интервью, здесь оценивается способность мыслить системно: от понимания бизнес-требований до мониторинга модели в продакшене.</p>
+
+  <div class="card">
+    <h4>Почему модерация контента на Ozon?</h4>
+    <p>Ozon — крупнейший маркетплейс в России с миллионами товарных карточек. Ежедневно добавляются сотни тысяч новых листингов, среди которых могут быть:</p>
+    <ul>
+      <li><strong>Запрещённые товары</strong> — оружие, наркотики, контрафакт</li>
+      <li><strong>Нарушения правил площадки</strong> — обманчивые описания, неправильные категории</li>
+      <li><strong>Неприемлемый контент</strong> — оскорбительные изображения, NSFW</li>
+      <li><strong>Мошенничество</strong> — фейковые скидки, поддельные бренды</li>
+    </ul>
+    <p>Ручная модерация всех карточек невозможна — нужна автоматическая система, и именно её проектирование станет темой нашего MLSD-интервью.</p>
+  </div>
+
+  <div class="info-box tip">
+    <strong>Что оценивает интервьюер?</strong>
+    Структурность мышления, умение задавать правильные вопросы, знание ML-пайплайна от данных до мониторинга, понимание trade-offs и способность аргументировать решения.
+  </div>
+
+  <h3>Структура интервью</h3>
+  <p>Типичное MLSD-интервью длится 45-60 минут и включает следующие этапы:</p>
+  <ol>
+    <li><strong>Уточнение задачи</strong> — понять, что именно нужно решить</li>
+    <li><strong>Метрики</strong> — определить, как измерять успех</li>
+    <li><strong>Данные</strong> — откуда берём и как обрабатываем</li>
+    <li><strong>Feature Engineering</strong> — какие признаки извлекаем</li>
+    <li><strong>Выбор модели</strong> — архитектура и алгоритмы</li>
+    <li><strong>Обучение и оценка</strong> — как тренируем и валидируем</li>
+    <li><strong>Деплой и сервинг</strong> — как ставим в продакшен</li>
+    <li><strong>Мониторинг</strong> — как следим за качеством</li>
+  </ol>
+</section>
+
+<!-- ===== SECTION 1: CLARIFICATION ===== -->
+<section class="section" id="sec1">
+  <span class="section-label">Шаг 1</span>
+  <h2>Уточнение задачи</h2>
+  <p>Первый и, возможно, самый важный этап. Кандидат должен продемонстрировать, что не бросается сразу решать задачу, а сначала убеждается, что правильно понимает проблему. На Ozon модерация контента — это обширная область, и нужно сузить скоуп.</p>
+
+  <h3>Ключевые вопросы для уточнения</h3>
+  <ul>
+    <li><strong>Тип контента:</strong> Модерируем текст, изображения или и то, и другое?</li>
+    <li><strong>Типы нарушений:</strong> Какие категории нарушений приоритетны?</li>
+    <li><strong>Масштаб:</strong> Сколько карточек создаётся в день? Какова текущая нагрузка?</li>
+    <li><strong>Текущее решение:</strong> Есть ли уже модерация? Сколько модераторов?</li>
+    <li><strong>Требования к latency:</strong> Real-time при публикации или batch-проверка?</li>
+    <li><strong>Цена ошибки:</strong> Что хуже — пропустить нарушение или заблокировать легитимный товар?</li>
+  </ul>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good1')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad1')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good1">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Спроектируйте систему модерации контента для маркетплейса Ozon.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Отличная задача. Прежде чем приступить к решению, хотел бы уточнить несколько моментов. Когда мы говорим «модерация контента», мы имеем в виду модерацию товарных карточек — текстовых описаний и изображений товаров?
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Да, именно товарные карточки — текст, изображения, метаданные.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Понял. Какие типы нарушений для нас приоритетны? Это запрещённые товары по законодательству, или нарушения внутренних правил площадки, или и то, и другое? И есть ли у нас представление о масштабе — сколько примерно карточек публикуется в сутки?
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Приоритет — запрещённые товары и явные нарушения правил. Порядка 500 тысяч новых карточек в сутки.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            500K в сутки — это примерно 6 карточек в секунду. Скажите, модерация должна происходить в момент публикации (real-time), то есть карточка не видна покупателям до проверки? Или допустим batch-подход с задержкой?
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Идеально — pre-publish модерация, но с допустимой задержкой до нескольких минут.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Хорошо. И последний вопрос на этом этапе: что для бизнеса критичнее — не пропустить нарушение (высокий recall) или не заблокировать легитимный товар (высокий precision)? Я предполагаю, что для запрещёнки recall важнее, а для менее серьёзных нарушений можно допустить меньший recall ради precision.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Верно, для запрещённых товаров recall критичен — пропуск может привести к юридическим последствиям.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad1">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Спроектируйте систему модерации контента для маркетплейса Ozon.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Окей. Для модерации контента я бы использовал BERT. Мы возьмём предобученную модель, дообучим её на размеченных данных и будем классифицировать карточки как нарушающие или нет. Для изображений можно взять ResNet...
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Подождите, а вы не хотите уточнить, какие именно нарушения мы ищем? Какой масштаб?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            А, ну любые нарушения. BERT справится с любыми, он же мощная модель. Масштаб не так важен, мы просто поставим GPU побольше...
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Кандидат сразу прыгнул к решению, не разобравшись в задаче. Не уточнил типы нарушений, масштаб, требования к latency. Предлагает generic-решение без понимания контекста. Фраза «GPU побольше» показывает отсутствие понимания инженерных ограничений.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 2: METRICS ===== -->
+<section class="section" id="sec2">
+  <span class="section-label">Шаг 2</span>
+  <h2>Метрики</h2>
+  <p>На этом этапе нужно определить, как мы будем измерять успех системы — и на уровне бизнеса, и на уровне ML. Важно показать связь между бизнес-метриками и ML-метриками.</p>
+
+  <h3>Бизнес-метрики</h3>
+  <div class="card">
+    <ul>
+      <li><strong>Доля обнаруженных нарушений</strong> — процент реальных нарушений, пойманных системой</li>
+      <li><strong>Время обнаружения</strong> — через сколько минут после публикации нарушение детектируется</li>
+      <li><strong>Нагрузка на модераторов</strong> — сколько карточек модераторы проверяют вручную</li>
+      <li><strong>False Positive Rate для продавцов</strong> — доля легитимных товаров, ошибочно заблокированных</li>
+      <li><strong>Количество жалоб покупателей</strong> на запрещённый контент</li>
+    </ul>
+  </div>
+
+  <h3>ML-метрики</h3>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">Precision (точность):</p>
+    <span class="math">Precision = \dfrac{TP}{TP + FP}</span>
+  </div>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">Recall (полнота):</p>
+    <span class="math">Recall = \dfrac{TP}{TP + FN}</span>
+  </div>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">F1-score:</p>
+    <span class="math">F_1 = 2 \cdot \dfrac{Precision \cdot Recall}{Precision + Recall}</span>
+  </div>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">F-beta (с акцентом на recall при beta > 1):</p>
+    <span class="math">F_\beta = (1 + \beta^2) \cdot \dfrac{Precision \cdot Recall}{\beta^2 \cdot Precision + Recall}</span>
+  </div>
+
+  <div class="info-box tip">
+    <strong>Для модерации контента Recall критичен!</strong>
+    Пропущенное нарушение (FN) может привести к юридическим последствиям и ущербу репутации. Ложное срабатывание (FP) — только к задержке публикации легитимного товара. Поэтому имеет смысл использовать F2-score (beta=2), который придаёт больший вес recall.
+  </div>
+
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">AUC-ROC — площадь под ROC-кривой:</p>
+    <span class="math">AUC = \int_0^1 TPR(FPR^{-1}(x)) \, dx</span>
+  </div>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good2')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad2')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good2">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какие метрики вы бы выбрали для оценки системы?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Давайте разделю метрики на два уровня. На уровне бизнеса ключевая метрика — доля пропущенных нарушений, которые были обнаружены позже через жалобы пользователей или ручные проверки. Целевое значение — пропускать менее 1% запрещённых товаров. Вторая бизнес-метрика — нагрузка на модераторов, мы хотим сократить ручную проверку на 80%.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            На уровне ML основная метрика — Recall для класса нарушений. Для запрещённых товаров я бы установил порог recall не менее 99%, допуская при этом precision около 70-80%. Для менее критичных нарушений можно использовать F2-score, который даёт больший вес recall. Также буду смотреть PR-AUC, потому что у нас сильный дисбаланс классов — нарушения составляют, предположу, 1-3% от всех карточек.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Почему PR-AUC, а не ROC-AUC?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            При сильном дисбалансе классов ROC-AUC может давать оптимистичную картину, потому что True Negative Rate при большом количестве негативных примеров будет высоким почти всегда. PR-AUC фокусируется на качестве предсказаний для позитивного (малого) класса — в нашем случае это как раз нарушения.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad2">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какие метрики вы бы выбрали для оценки системы?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Ну, accuracy, наверное. И ещё F1-score. Стандартные метрики классификации.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Почему accuracy? У нас 97% нормальных карточек и 3% нарушений.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Тогда может быть AUC-ROC? Она обычно работает хорошо.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Кандидат не разделяет бизнес и ML метрики, предлагает accuracy при сильном дисбалансе классов (модель, всегда предсказывающая «нет нарушений», даст 97% accuracy). Не аргументирует выбор метрик, не даёт целевых значений, не понимает, почему recall важнее precision в данном контексте.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 3: DATA ===== -->
+<section class="section" id="sec3">
+  <span class="section-label">Шаг 3</span>
+  <h2>Данные</h2>
+  <p>Данные — фундамент любой ML-системы. Для модерации контента на маркетплейсе нужно продумать источники данных, разметку, обработку дисбаланса классов и пайплайн подготовки данных.</p>
+
+  <h3>Источники данных</h3>
+  <div class="card">
+    <h4>Первичные источники</h4>
+    <ul>
+      <li><strong>Товарные карточки</strong> — название, описание, характеристики, категория</li>
+      <li><strong>Изображения товаров</strong> — основное фото и дополнительные</li>
+      <li><strong>Метаданные продавца</strong> — рейтинг, история, количество нарушений</li>
+      <li><strong>Ценовые данные</strong> — цена товара, средняя цена в категории</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>Источники для разметки</h4>
+    <ul>
+      <li><strong>Решения модераторов</strong> — исторические данные ручной модерации (основной источник)</li>
+      <li><strong>Жалобы покупателей</strong> — сигнал о пропущенных нарушениях</li>
+      <li><strong>Правила площадки</strong> — rule-based фильтры, стоп-слова (слабая разметка)</li>
+      <li><strong>Внешние источники</strong> — списки запрещённых товаров, реестры контрафакта</li>
+    </ul>
+  </div>
+
+  <h3>Дисбаланс классов</h3>
+  <p>Нарушения составляют лишь 1-3% всех карточек. Стратегии борьбы с дисбалансом:</p>
+  <ul>
+    <li><strong>Oversampling</strong> меньшинственного класса (SMOTE для табличных фичей)</li>
+    <li><strong>Undersampling</strong> большинственного класса (при большом объёме данных)</li>
+    <li><strong>Class weights</strong> в функции потерь — увеличиваем вес ошибки для нарушений</li>
+    <li><strong>Focal Loss</strong> — автоматически снижает вес «лёгких» примеров</li>
+    <li><strong>Стратифицированная разбивка</strong> для train/val/test</li>
+  </ul>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">Focal Loss:</p>
+    <span class="math">FL(p_t) = -\alpha_t (1 - p_t)^\gamma \log(p_t)</span>
+  </div>
+
+  <details>
+    <summary>Пайплайн подготовки данных</summary>
+    <div>
+      <ol>
+        <li>Выгрузка данных из хранилища (S3/HDFS) с фильтрацией по дате</li>
+        <li>Дедупликация — убираем повторные карточки от одного продавца</li>
+        <li>Очистка текста — нормализация, удаление спецсимволов, исправление кодировки</li>
+        <li>Валидация изображений — проверка формата, размера, дублей (perceptual hashing)</li>
+        <li>Стратифицированная разбивка: 70% train, 15% val, 15% test</li>
+        <li>Разбивка по времени: test-множество — самые свежие данные (temporal split)</li>
+      </ol>
+    </div>
+  </details>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good3')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad3')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good3">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Откуда мы возьмём данные для обучения модели?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            У нас несколько источников разной надёжности. Основной — исторические решения модераторов: это уже готовая разметка высокого качества. Предполагаю, что у Ozon есть архив из миллионов проверенных карточек. Второй источник — жалобы покупателей, это полезный сигнал для обнаружения FN — того, что модерация пропустила.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Также можно использовать слабую разметку от rule-based систем — стоп-слова, regex-паттерны для запрещённых товаров. Это зашумлённые данные, но их много, и с техниками вроде data programming (Snorkel) можно получить дополнительный обучающий сигнал. Что касается дисбаланса — при 1-3% нарушений я бы использовал class weights в лоссе и стратифицированный сэмплинг. Разбивку данных делал бы по времени: тренируем на старых данных, валидируем на свежих — это ближе к реальной ситуации.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какие проблемы могут быть с разметкой модераторов?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Хороший вопрос. Первая проблема — selection bias: модераторы проверяли не все карточки, а те, что прошли через предыдущую систему фильтрации. Значит, в наших «чистых» данных могут быть нарушения, которые никто не проверял. Вторая — inconsistency: разные модераторы могут по-разному оценивать пограничные случаи. Нужно измерять inter-annotator agreement (Cohen's kappa) и для спорных случаев использовать мажоритарное голосование или guideline review.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad3">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Откуда мы возьмём данные для обучения модели?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Возьмём размеченные данные из базы. Разделим 80/20 на train/test и обучим модель.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            А как с дисбалансом классов? Нарушений ведь мало.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Ну, можно просто oversampling сделать. Или SMOTE.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Кандидат не продумал источники данных, не упомянул проблемы разметки, не рассмотрел temporal split (случайная разбивка приведёт к утечке данных из будущего). Ответ про дисбаланс поверхностный — SMOTE не подходит для текстовых и графических данных.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 4: FEATURE ENGINEERING ===== -->
+<section class="section" id="sec4">
+  <span class="section-label">Шаг 4</span>
+  <h2>Feature Engineering</h2>
+  <p>Для модерации контента на маркетплейсе мы работаем с мультимодальными данными: текст, изображения и структурированные метаданные. Каждый тип требует своего подхода к извлечению признаков.</p>
+
+  <h3>Текстовые признаки</h3>
+  <div class="card">
+    <ul>
+      <li><strong>Базовые:</strong> длина текста, количество caps lock, наличие стоп-слов из чёрного списка, количество спецсимволов</li>
+      <li><strong>TF-IDF</strong> — простой, интерпретируемый, хорош для baseline</li>
+      <li><strong>FastText embeddings</strong> — учитывает морфологию русского языка (субсловесные единицы)</li>
+      <li><strong>RuBERT embeddings</strong> — контекстные эмбеддинги, лучшее качество для русского текста</li>
+      <li><strong>Именованные сущности</strong> (NER) — бренды, вещества, организации</li>
+    </ul>
+  </div>
+
+  <h3>Признаки из изображений</h3>
+  <div class="card">
+    <ul>
+      <li><strong>CNN-эмбеддинги</strong> — EfficientNet / ResNet предобученные на ImageNet, fine-tuned</li>
+      <li><strong>OCR-текст</strong> — извлечение текста с изображений (watermarks, надписи)</li>
+      <li><strong>NSFW-скоры</strong> — предобученные детекторы неприемлемого контента</li>
+      <li><strong>Детекция объектов</strong> — наличие запрещённых объектов (оружие, наркотики)</li>
+      <li><strong>Perceptual hash</strong> — поиск похожих ранее заблокированных изображений</li>
+    </ul>
+  </div>
+
+  <h3>Метаданные и поведенческие признаки</h3>
+  <div class="card">
+    <ul>
+      <li><strong>Профиль продавца:</strong> возраст аккаунта, рейтинг, история нарушений, количество товаров</li>
+      <li><strong>Ценовые аномалии:</strong> отклонение цены от среднего в категории (z-score)</li>
+      <li><strong>Категориальные признаки:</strong> соответствие описания выбранной категории</li>
+      <li><strong>Временные паттерны:</strong> время публикации, частота публикаций от продавца</li>
+    </ul>
+  </div>
+
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">TF-IDF:</p>
+    <span class="math">\text{TF-IDF}(t, d) = \text{TF}(t, d) \cdot \log \dfrac{N}{|\{d \in D : t \in d\}|}</span>
+  </div>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good4')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad4')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good4">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какие фичи вы бы извлекли из данных?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            У нас мультимодальная задача, поэтому разделю фичи по типам. Для текста — в первую очередь контекстные эмбеддинги из RuBERT, поскольку русский язык морфологически богатый и контекст важен. Но для baseline начну с TF-IDF — он быстрый, интерпретируемый и даёт неплохую базу. Дополнительно извлечём handcrafted-фичи: наличие слов из стоп-листа, процент caps lock, количество восклицательных знаков.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Для изображений — CNN-эмбеддинги из EfficientNet-B0 (баланс качества и скорости), плюс OCR для извлечения текста с картинок. Это важно — продавцы иногда скрывают запрещённую информацию на изображениях, а не в описании. Также подключу perceptual hashing для поиска похожих ранее заблокированных изображений — это дешёвая, но эффективная проверка.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Из метаданных важны: z-score цены в категории (аномально дешёвые или дорогие товары — красный флаг), история продавца (новый аккаунт + дорогой бренд = подозрительно), и кросс-фичи — например, несоответствие описания и выбранной категории. Последнее можно считать через cosine similarity между эмбеддингом описания и средним эмбеддингом категории.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad4">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какие фичи вы бы извлекли из данных?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Подадим текст в BERT, изображения в ResNet. Они сами извлекут нужные фичи, не нужно ничего придумывать руками.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            А как насчёт метаданных? Истории продавца?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Можно просто добавить, да. Конкатенируем с выходом BERT.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Кандидат полагается только на «автоматическое» извлечение фич нейросетями, не продумывает domain-specific признаки. Не упоминает OCR, perceptual hashing, ценовые аномалии. Ответ «конкатенируем с BERT» показывает поверхностное понимание мультимодального обучения.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 5: MODEL ===== -->
+<section class="section" id="sec5">
+  <span class="section-label">Шаг 5</span>
+  <h2>Выбор модели</h2>
+  <p>Ключевая идея — многоступенчатый пайплайн, где каждый этап фильтрует поток карточек. Дешёвые методы отсеивают очевидные случаи, а дорогие модели работают только с «серой зоной».</p>
+
+  <h3>Архитектура многоступенчатого пайплайна</h3>
+  <div class="diagram-container">
+    <svg viewBox="0 0 900 520" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+        </marker>
+        <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" style="stop-color:#2563eb;stop-opacity:1" />
+          <stop offset="100%" style="stop-color:#3b82f6;stop-opacity:1" />
+        </linearGradient>
+        <linearGradient id="grad2" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" style="stop-color:#7c3aed;stop-opacity:1" />
+          <stop offset="100%" style="stop-color:#8b5cf6;stop-opacity:1" />
+        </linearGradient>
+        <linearGradient id="grad3" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" style="stop-color:#059669;stop-opacity:1" />
+          <stop offset="100%" style="stop-color:#10b981;stop-opacity:1" />
+        </linearGradient>
+        <linearGradient id="grad4" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" style="stop-color:#dc2626;stop-opacity:1" />
+          <stop offset="100%" style="stop-color:#ef4444;stop-opacity:1" />
+        </linearGradient>
+      </defs>
+      <!-- Title -->
+      <text x="450" y="30" text-anchor="middle" font-size="16" font-weight="700" fill="#1e293b">Многоступенчатый пайплайн модерации контента</text>
+      <!-- Input -->
+      <rect x="340" y="50" width="220" height="50" rx="25" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="450" y="80" text-anchor="middle" font-size="13" font-weight="600" fill="#475569">500K карточек/день</text>
+      <!-- Arrow -->
+      <line x1="450" y1="100" x2="450" y2="130" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <!-- Stage 1: Rules -->
+      <rect x="250" y="135" width="400" height="65" rx="12" fill="url(#grad1)"/>
+      <text x="450" y="160" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Этап 1: Быстрые правила и фильтры</text>
+      <text x="450" y="180" text-anchor="middle" font-size="11" fill="#dbeafe">Regex, стоп-слова, чёрные списки, perceptual hash | &lt;1мс</text>
+      <!-- Output right: blocked -->
+      <line x1="650" y1="167" x2="740" y2="167" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="745" y="147" width="140" height="40" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+      <text x="815" y="171" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Заблокировано ~5%</text>
+      <!-- Output left: clean -->
+      <line x1="250" y1="167" x2="160" y2="167" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="15" y="147" width="140" height="40" rx="8" fill="#dcfce7" stroke="#86efac"/>
+      <text x="85" y="171" text-anchor="middle" font-size="11" font-weight="600" fill="#16a34a">Чисто ~60%</text>
+      <!-- Arrow -->
+      <line x1="450" y1="200" x2="450" y2="230" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <text x="455" y="220" font-size="10" fill="#94a3b8">~35%</text>
+      <!-- Stage 2: Fast ML -->
+      <rect x="250" y="235" width="400" height="65" rx="12" fill="url(#grad2)"/>
+      <text x="450" y="260" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Этап 2: Быстрая ML-модель</text>
+      <text x="450" y="280" text-anchor="middle" font-size="11" fill="#ede9fe">TF-IDF + LightGBM / fastText | ~5мс</text>
+      <!-- Output right -->
+      <line x1="650" y1="267" x2="740" y2="267" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="745" y="247" width="140" height="40" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+      <text x="815" y="271" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Заблокировано ~3%</text>
+      <!-- Output left -->
+      <line x1="250" y1="267" x2="160" y2="267" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="15" y="247" width="140" height="40" rx="8" fill="#dcfce7" stroke="#86efac"/>
+      <text x="85" y="271" text-anchor="middle" font-size="11" font-weight="600" fill="#16a34a">Чисто ~22%</text>
+      <!-- Arrow -->
+      <line x1="450" y1="300" x2="450" y2="330" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <text x="455" y="320" font-size="10" fill="#94a3b8">~10%</text>
+      <!-- Stage 3: Deep ML -->
+      <rect x="250" y="335" width="400" height="65" rx="12" fill="url(#grad3)"/>
+      <text x="450" y="360" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Этап 3: Глубокая ML-модель</text>
+      <text x="450" y="380" text-anchor="middle" font-size="11" fill="#d1fae5">RuBERT + EfficientNet, multimodal | ~100мс</text>
+      <!-- Output right -->
+      <line x1="650" y1="367" x2="740" y2="367" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="745" y="347" width="140" height="40" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+      <text x="815" y="371" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Заблокировано ~2%</text>
+      <!-- Output left -->
+      <line x1="250" y1="367" x2="160" y2="367" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <rect x="15" y="347" width="140" height="40" rx="8" fill="#dcfce7" stroke="#86efac"/>
+      <text x="85" y="371" text-anchor="middle" font-size="11" font-weight="600" fill="#16a34a">Чисто ~5%</text>
+      <!-- Arrow -->
+      <line x1="450" y1="400" x2="450" y2="430" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <text x="455" y="420" font-size="10" fill="#94a3b8">~3%</text>
+      <!-- Stage 4: Human -->
+      <rect x="250" y="435" width="400" height="65" rx="12" fill="url(#grad4)"/>
+      <text x="450" y="460" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Этап 4: Ручная модерация</text>
+      <text x="450" y="480" text-anchor="middle" font-size="11" fill="#fee2e2">Сложные и пограничные случаи | минуты</text>
+    </svg>
+  </div>
+
+  <h3>Выбор моделей</h3>
+  <div class="card">
+    <h4>Текстовые модели</h4>
+    <ul>
+      <li><strong>Baseline:</strong> TF-IDF + LogisticRegression / LightGBM — быстро, интерпретируемо</li>
+      <li><strong>Продвинутая:</strong> RuBERT (DeepPavlov) — лучшее качество для русского языка</li>
+      <li><strong>Компромисс:</strong> DistilRuBERT — 2x быстрее при минимальной потере качества</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>Модели для изображений</h4>
+    <ul>
+      <li><strong>EfficientNet-B0/B2</strong> — оптимальный баланс скорости и качества</li>
+      <li><strong>CLIP</strong> — мультимодальная модель, может сопоставлять текст и изображения</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>Мультимодальная fusion</h4>
+    <ul>
+      <li><strong>Early fusion:</strong> конкатенация эмбеддингов текста и изображения перед классификатором</li>
+      <li><strong>Late fusion:</strong> отдельные модели + ансамбль (средние/взвешенные скоры)</li>
+      <li><strong>Cross-attention fusion:</strong> attention между модальностями (CLIP-style)</li>
+    </ul>
+  </div>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good5')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad5')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good5">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какую архитектуру модели вы предлагаете?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Я предлагаю многоступенчатый пайплайн — cascade approach. Идея в том, что 500K карточек в день — это много, и мы не можем прогонять каждую через тяжёлую модель. Поэтому строим воронку.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Первый этап — rule-based фильтры: regex, стоп-слова, проверка по чёрным спискам и perceptual hash для изображений. Это моментально, отсекает очевидные нарушения и очевидно чистые карточки. По моей оценке, ~65% потока можно решить здесь.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Второй этап — быстрая ML-модель: TF-IDF + LightGBM, ~5мс на карточку. Она обрабатывает оставшиеся ~35% и решает ещё ~25% с высокой уверенностью. Третий этап — тяжёлая мультимодальная модель (RuBERT + EfficientNet) для оставшихся ~10%. Она даёт лучшее качество, но ~100мс на инференс. Наконец, ~3% самых спорных случаев уходят на ручную модерацию.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы объединяете текст и изображения в третьем этапе?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Для начала я бы выбрал late fusion — обучаем текстовую и визуальную модели отдельно, получаем скоры каждой, и комбинируем через лёгкий классификатор сверху (logistic regression над скорами). Это проще в разработке и дебаге — видно, какая модальность «голосует» за нарушение. Если late fusion покажет хорошие результаты, можно экспериментировать с cross-attention для улучшения.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad5">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Какую архитектуру модели вы предлагаете?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Возьмём GPT-4 и отправим туда каждую карточку с промптом «определи, нарушает ли этот товар правила». GPT очень умный, он справится.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            500 тысяч карточек в день через GPT-4 API — вы посчитали стоимость и latency?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Ну, можно batch-запросы делать... Или тогда просто BERT. BERT хороший, он решит задачу.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Кандидат не продумал экономику решения (GPT-4 при 500K карточек/день обойдётся в сотни тысяч долларов в месяц). Нет понимания cascade-подхода. Предлагает одну модель для всех случаев вместо многоступенчатой системы. Переключается на BERT без аргументации.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 6: TRAINING ===== -->
+<section class="section" id="sec6">
+  <span class="section-label">Шаг 6</span>
+  <h2>Обучение и оценка</h2>
+  <p>На этом этапе нужно описать, как мы тренируем модели, оцениваем их качество offline и подтверждаем эффект online.</p>
+
+  <h3>Training Pipeline</h3>
+  <div class="card">
+    <ol>
+      <li><strong>Подготовка данных:</strong> загрузка, очистка, feature extraction, стратифицированный split по времени</li>
+      <li><strong>Baseline:</strong> обучение TF-IDF + LightGBM для быстрого старта и бенчмарка</li>
+      <li><strong>Fine-tuning RuBERT:</strong> 3-5 эпох, learning rate 2e-5, warmup 10% шагов</li>
+      <li><strong>Fine-tuning EfficientNet:</strong> transfer learning от ImageNet, freeze early layers</li>
+      <li><strong>Fusion:</strong> обучение мета-классификатора над скорами отдельных моделей</li>
+      <li><strong>Hyperparameter tuning:</strong> Optuna / Ray Tune для подбора threshold и гиперпараметров</li>
+    </ol>
+  </div>
+
+  <h3>Функция потерь</h3>
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">Weighted Binary Cross-Entropy:</p>
+    <span class="math">\mathcal{L} = -\frac{1}{N} \sum_{i=1}^{N} \left[ w_1 \cdot y_i \log(\hat{y}_i) + w_0 \cdot (1-y_i) \log(1-\hat{y}_i) \right]</span>
+  </div>
+  <p>Где <span class="math">w_1 \gg w_0</span> для увеличения штрафа за пропуск нарушений (FN).</p>
+
+  <div class="formula-block">
+    <p style="margin-bottom:12px; font-weight:600;">Focal Loss (для сильного дисбаланса):</p>
+    <span class="math">FL(p_t) = -\alpha_t (1 - p_t)^\gamma \log(p_t), \quad \gamma = 2, \; \alpha = 0.75</span>
+  </div>
+
+  <h3>Offline-оценка</h3>
+  <ul>
+    <li><strong>Hold-out test set</strong> — стратифицированный по времени (данные «из будущего»)</li>
+    <li><strong>Per-class метрики</strong> — recall/precision для каждого типа нарушения</li>
+    <li><strong>Threshold tuning</strong> — подбор порога на validation set, оптимизируя F2-score</li>
+    <li><strong>Error analysis</strong> — ручной анализ FN (пропущенных нарушений), группировка по паттернам</li>
+  </ul>
+
+  <h3>Online-оценка (A/B тестирование)</h3>
+  <ul>
+    <li><strong>Control:</strong> текущая система модерации</li>
+    <li><strong>Treatment:</strong> новая ML-система</li>
+    <li><strong>Метрики A/B:</strong> доля пропущенных нарушений, FPR для продавцов, нагрузка на модераторов</li>
+    <li><strong>Shadow mode:</strong> сначала запускаем новую модель параллельно, без реального блокирования</li>
+  </ul>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good6')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad6')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good6">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы будете оценивать модель перед деплоем?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Оценка в три этапа. Сначала offline — на hold-out test set, который стратифицирован по времени: тренируемся на данных до момента T, тестируем на данных после T. Это критично, потому что нарушители адаптируются, и паттерны меняются со временем. Рандомный split переоценит качество модели.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Смотрю recall per class — для запрещённых товаров порог recall 99%, для менее критичных — 95%. Также провожу error analysis: беру все FN, группирую по паттернам — это даёт идеи для улучшения (новые фичи, дополнительные данные). Порог классификации подбираю на validation set, оптимизируя F2-score.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Второй этап — shadow mode: новая модель работает параллельно с текущей системой, но не блокирует карточки. Сравниваем решения. Это позволяет увидеть расхождения без риска для бизнеса. Третий этап — A/B тест: на 5-10% трафика включаем новую модель, смотрим на бизнес-метрики — количество жалоб покупателей, FPR для продавцов, нагрузку на модераторов. Длительность — минимум 2 недели для статистической значимости.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad6">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы будете оценивать модель перед деплоем?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Посмотрю accuracy на test set. Если выше 95% — деплоим.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            А A/B тест? Shadow mode?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Если offline метрики хорошие, можно сразу на прод. A/B тест долго, а мы уверены в модели.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Опять accuracy при дисбалансе. Нет temporal split. Нет per-class метрик. Нет shadow mode и A/B теста — прямой деплой без валидации в продакшене рискован. Нет error analysis. Фраза «мы уверены в модели» — red flag для интервьюера.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 7: SERVING ===== -->
+<section class="section" id="sec7">
+  <span class="section-label">Шаг 7</span>
+  <h2>Деплой и сервинг</h2>
+  <p>Как мы ставим модель в продакшен, обеспечиваем надёжность, масштабируемость и приемлемое время отклика.</p>
+
+  <h3>Архитектура сервинга</h3>
+  <div class="diagram-container">
+    <svg viewBox="0 0 900 480" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;">
+      <defs>
+        <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+        </marker>
+      </defs>
+      <text x="450" y="28" text-anchor="middle" font-size="16" font-weight="700" fill="#1e293b">Архитектура сервинга модерации контента</text>
+      <!-- Seller API -->
+      <rect x="20" y="55" width="160" height="50" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="100" y="76" text-anchor="middle" font-size="12" font-weight="600" fill="#475569">Seller API</text>
+      <text x="100" y="92" text-anchor="middle" font-size="10" fill="#94a3b8">Новая карточка</text>
+      <!-- Arrow -->
+      <line x1="180" y1="80" x2="230" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <!-- Kafka -->
+      <rect x="235" y="55" width="140" height="50" rx="10" fill="#fef3c7" stroke="#fbbf24" stroke-width="1.5"/>
+      <text x="305" y="76" text-anchor="middle" font-size="12" font-weight="600" fill="#92400e">Kafka Queue</text>
+      <text x="305" y="92" text-anchor="middle" font-size="10" fill="#b45309">Event stream</text>
+      <!-- Arrow -->
+      <line x1="375" y1="80" x2="425" y2="80" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <!-- Moderation Service -->
+      <rect x="430" y="45" width="220" height="70" rx="12" fill="#2563eb" stroke="#1d4ed8" stroke-width="1.5"/>
+      <text x="540" y="72" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Moderation Service</text>
+      <text x="540" y="90" text-anchor="middle" font-size="10" fill="#bfdbfe">Orchestrator (K8s pods)</text>
+      <!-- Arrow down to rules -->
+      <line x1="540" y1="115" x2="540" y2="150" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <!-- Pipeline stages box -->
+      <rect x="310" y="155" width="460" height="200" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5" stroke-dasharray="5,5"/>
+      <text x="540" y="175" text-anchor="middle" font-size="11" font-weight="600" fill="#64748b">ML Pipeline (cascade)</text>
+      <!-- Rule engine -->
+      <rect x="330" y="190" width="130" height="45" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+      <text x="395" y="210" text-anchor="middle" font-size="10" font-weight="600" fill="#1d4ed8">Rules Engine</text>
+      <text x="395" y="224" text-anchor="middle" font-size="9" fill="#3b82f6">&lt;1мс</text>
+      <!-- Arrow -->
+      <line x1="460" y1="212" x2="490" y2="212" stroke="#64748b" stroke-width="1" marker-end="url(#arr2)"/>
+      <!-- Fast ML -->
+      <rect x="495" y="190" width="130" height="45" rx="8" fill="#ede9fe" stroke="#c4b5fd"/>
+      <text x="560" y="210" text-anchor="middle" font-size="10" font-weight="600" fill="#6d28d9">Fast ML</text>
+      <text x="560" y="224" text-anchor="middle" font-size="9" fill="#7c3aed">LightGBM ~5мс</text>
+      <!-- Arrow -->
+      <line x1="625" y1="212" x2="650" y2="212" stroke="#64748b" stroke-width="1" marker-end="url(#arr2)"/>
+      <!-- Deep ML -->
+      <rect x="655" y="190" width="100" height="45" rx="8" fill="#d1fae5" stroke="#6ee7b7"/>
+      <text x="705" y="210" text-anchor="middle" font-size="10" font-weight="600" fill="#047857">Deep ML</text>
+      <text x="705" y="224" text-anchor="middle" font-size="9" fill="#059669">GPU ~100мс</text>
+      <!-- Model store -->
+      <rect x="330" y="260" width="200" height="40" rx="8" fill="#fef3c7" stroke="#fbbf24"/>
+      <text x="430" y="276" text-anchor="middle" font-size="10" font-weight="600" fill="#92400e">Model Registry (MLflow)</text>
+      <text x="430" y="290" text-anchor="middle" font-size="9" fill="#b45309">versioned artifacts</text>
+      <!-- Feature store -->
+      <rect x="555" y="260" width="200" height="40" rx="8" fill="#fce7f3" stroke="#f9a8d4"/>
+      <text x="655" y="276" text-anchor="middle" font-size="10" font-weight="600" fill="#9d174d">Feature Store</text>
+      <text x="655" y="290" text-anchor="middle" font-size="9" fill="#be185d">Redis + Postgres</text>
+      <!-- Arrow from service to result -->
+      <line x1="540" y1="355" x2="540" y2="390" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <!-- Result -->
+      <rect x="390" y="395" width="300" height="55" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="540" y="418" text-anchor="middle" font-size="12" font-weight="600" fill="#475569">Результат модерации</text>
+      <text x="540" y="436" text-anchor="middle" font-size="10" fill="#94a3b8">approve / reject / manual_review</text>
+      <!-- Arrow to DB -->
+      <line x1="390" y1="422" x2="270" y2="422" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <rect x="100" y="400" width="165" height="45" rx="8" fill="#e0e7ff" stroke="#a5b4fc"/>
+      <text x="182" y="420" text-anchor="middle" font-size="10" font-weight="600" fill="#3730a3">PostgreSQL</text>
+      <text x="182" y="434" text-anchor="middle" font-size="9" fill="#4f46e5">Decisions log</text>
+      <!-- Arrow right to moderators -->
+      <line x1="690" y1="422" x2="735" y2="422" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr2)"/>
+      <rect x="740" y="400" width="140" height="45" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+      <text x="810" y="420" text-anchor="middle" font-size="10" font-weight="600" fill="#dc2626">Модераторы</text>
+      <text x="810" y="434" text-anchor="middle" font-size="9" fill="#ef4444">manual_review queue</text>
+    </svg>
+  </div>
+
+  <h3>Ключевые решения</h3>
+  <div class="card">
+    <ul>
+      <li><strong>Async processing:</strong> карточка ставится в очередь (Kafka), результат возвращается через callback. Не блокируем Seller API.</li>
+      <li><strong>GPU-сервинг:</strong> NVIDIA Triton Inference Server для RuBERT и EfficientNet. Batching для оптимизации throughput.</li>
+      <li><strong>Auto-scaling:</strong> K8s HPA по метрике queue length. Пиковые часы — утро и вечер.</li>
+      <li><strong>Canary deployment:</strong> новая версия модели сначала обрабатывает 5% трафика.</li>
+      <li><strong>Fallback:</strong> если ML-сервис недоступен, карточки идут в очередь ручной модерации.</li>
+      <li><strong>SLA:</strong> 95% карточек модерируются за &lt; 2 минуты, 99% за &lt; 10 минут.</li>
+    </ul>
+  </div>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good7')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad7')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good7">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как будет выглядеть деплой системы?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Архитектура асинхронная. Когда продавец публикует карточку через Seller API, событие попадает в Kafka. Moderation Service — набор K8s pods — забирает события из очереди. Cascade pipeline работает последовательно: rules engine, fast ML (CPU), deep ML (GPU). Карточка проходит по каскаду до тех пор, пока модель не будет «уверена» в решении.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Для GPU-инференса — Triton Inference Server с dynamic batching: копим запросы до batch_size=32 или timeout=50мс, что наступит раньше. Это увеличивает throughput в 5-10x по сравнению с поштучным инференсом. Модели хранятся в Model Registry (MLflow), деплой через CI/CD: pull модели, запуск smoke tests, canary 5% → full rollout.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Что если ML-сервис падает?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Graceful degradation. Kafka гарантирует at-least-once delivery — сообщения не теряются. При падении ML-сервиса они останутся в очереди и обработаются после восстановления. Если даунтайм > 30 минут, карточки из очереди автоматически перенаправляются на ручную модерацию с приоритизацией по риск-скору продавца. Rule-based фильтр работает как отдельный stateless сервис и не зависит от ML.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad7">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как будет выглядеть деплой системы?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Поставим Flask-сервер с моделью и будем слать REST-запросы. Для масштабирования поставим несколько серверов за load balancer.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            А GPU? Batching? Что если сервис упадёт?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            GPU да, нужен. Batching... ну, можно добавить. Если упадёт — перезапустим.
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Flask не годится для production ML serving (нет batching, нет GPU-оптимизации). Нет очередей, нет graceful degradation, нет canary deployment. «Перезапустим» — не стратегия отказоустойчивости. Нет понимания async-обработки и SLA.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 8: MONITORING ===== -->
+<section class="section" id="sec8">
+  <span class="section-label">Шаг 8</span>
+  <h2>Мониторинг</h2>
+  <p>Модерация контента — динамичная задача. Нарушители адаптируются, появляются новые типы нарушений, паттерны меняются. Без мониторинга модель деградирует незаметно.</p>
+
+  <h3>Что мониторим</h3>
+  <div class="card">
+    <h4>Технические метрики</h4>
+    <ul>
+      <li><strong>Latency:</strong> p50, p95, p99 времени обработки карточки</li>
+      <li><strong>Throughput:</strong> карточек в секунду, утилизация GPU</li>
+      <li><strong>Error rate:</strong> процент ошибок при инференсе</li>
+      <li><strong>Queue depth:</strong> длина очереди в Kafka — индикатор перегрузки</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>ML-метрики</h4>
+    <ul>
+      <li><strong>Prediction distribution drift:</strong> распределение скоров модели во времени</li>
+      <li><strong>Feature drift:</strong> изменение распределения входных фичей (PSI / KL-divergence)</li>
+      <li><strong>Moderator override rate:</strong> как часто модераторы отменяют решение модели</li>
+      <li><strong>FN rate (delayed):</strong> жалобы покупателей на карточки, одобренные моделью</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>Бизнес-метрики</h4>
+    <ul>
+      <li><strong>Количество жалоб покупателей</strong> на контент в динамике</li>
+      <li><strong>Среднее время модерации</strong> от публикации до решения</li>
+      <li><strong>Процент карточек на ручной модерации</strong> — растёт = модель менее уверена</li>
+      <li><strong>Seller satisfaction:</strong> жалобы продавцов на ложные блокировки</li>
+    </ul>
+  </div>
+
+  <h3>Обнаружение дрифта и новых типов нарушений</h3>
+  <ul>
+    <li><strong>Population Stability Index (PSI):</strong> сравнение распределений фичей между train и текущим потоком. PSI > 0.25 — алерт.</li>
+    <li><strong>Concept drift:</strong> отслеживаем accuracy модели на свежих размеченных данных (от модераторов) еженедельно.</li>
+    <li><strong>Clustering новых нарушений:</strong> кластеризуем FN (пропущенные нарушения) — если появляется новый кластер, это сигнал о новом типе нарушения.</li>
+    <li><strong>Human-in-the-loop:</strong> модераторы периодически размечают random sample карточек, одобренных моделью — это ground truth для мониторинга recall.</li>
+  </ul>
+
+  <h3>Feedback loop</h3>
+  <div class="info-box tip">
+    <strong>Замкнутый цикл обучения</strong>
+    Решения модераторов (особенно overrides) автоматически попадают в training pipeline. Модель переобучается на свежих данных еженедельно или при значительном дрифте. Это позволяет адаптироваться к новым паттернам нарушений.
+  </div>
+
+  <div class="tabs">
+    <div class="tab-buttons">
+      <button class="tab-btn active-good" onclick="switchTab(this, 'good8')">✓ Хороший пример</button>
+      <button class="tab-btn" onclick="switchTab(this, 'bad8')">✗ Плохой пример</button>
+    </div>
+    <div class="tab-content active" id="good8">
+      <div class="chat">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы будете мониторить систему после деплоя?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Мониторинг на трёх уровнях. Техническом — latency, throughput, error rates через Prometheus + Grafana. Алерт если p99 latency > 5 секунд или error rate > 1%.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            На ML-уровне — мониторю distribution drift входных фичей через PSI. Если PSI > 0.25 — это сигнал о значительном изменении распределения данных. Также отслеживаю moderator override rate — если модераторы стали чаще отменять решения модели, значит качество упало. Ещё важно — еженедельная оценка на свежих размеченных данных от модераторов. Это наш ground truth для отслеживания реального recall.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            А если появляется новый тип нарушений, который модель не видела?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Отличный вопрос. Здесь помогает кластеризация пропущенных нарушений. Берём эмбеддинги карточек, которые модель пропустила, но модераторы заблокировали, и кластеризуем их. Если появляется новый кластер — это сигнал о новом типе нарушений. Тогда мы добавляем эти примеры в обучающую выборку и переобучаем модель. Если нужна быстрая реакция — добавляем временное rule-based правило, пока модель не переобучится.
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Также важен human-in-the-loop: модераторы регулярно проверяют random sample карточек, одобренных моделью. Это единственный способ оценить реальный recall, потому что мы не знаем, сколько нарушений модель пропустила, пока их кто-то не найдёт.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tab-content" id="bad8">
+      <div class="chat bad-example">
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы будете мониторить систему после деплоя?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Будем логировать предсказания и смотреть accuracy. Если упадёт — переобучим модель.
+          </div>
+        </div>
+        <div class="chat-msg interviewer">
+          <div class="chat-avatar">И</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Интервьюер</div>
+            Как вы узнаете, что accuracy упала, если у вас нет разметки в реальном времени?
+          </div>
+        </div>
+        <div class="chat-msg candidate">
+          <div class="chat-avatar">К</div>
+          <div class="chat-bubble">
+            <div class="chat-name">Кандидат</div>
+            Ну... Да, хороший вопрос. Наверное, по жалобам пользователей?
+          </div>
+        </div>
+      </div>
+      <div class="info-box warning">
+        <strong>Что не так?</strong>
+        Нет системного подхода к мониторингу. Accuracy без разметки невозможно отслеживать. Нет дрифт-детекции. Нет feedback loop от модераторов. Нет разделения на технические, ML и бизнес метрики. Нет стратегии для новых типов нарушений.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== SECTION 9: TIPS ===== -->
+<section class="section" id="sec9">
+  <span class="section-label">Шаг 9</span>
+  <h2>Советы и чеклист</h2>
+  <p>Основные рекомендации для успешного прохождения ML System Design интервью.</p>
+
+  <h3>Топ-10 советов</h3>
+  <div class="card">
+    <ol>
+      <li><strong>Не прыгайте к решению</strong> — потратьте 5-7 минут на уточнение задачи. Это сразу выделит вас.</li>
+      <li><strong>Разделяйте бизнес и ML метрики</strong> — покажите, что понимаете связь между ними.</li>
+      <li><strong>Думайте о масштабе</strong> — 500K карточек/день, 6 в секунду. Считайте latency и throughput.</li>
+      <li><strong>Cascade > Single model</strong> — дешёвые методы для простых случаев, дорогие — для сложных.</li>
+      <li><strong>Temporal split обязателен</strong> — никогда не делайте рандомный split при наличии временной оси.</li>
+      <li><strong>Учитывайте дисбаланс</strong> — 97% нормальных карточек. Accuracy бессмысленна.</li>
+      <li><strong>Shadow mode перед A/B</strong> — сначала параллельный запуск, потом эксперимент.</li>
+      <li><strong>Graceful degradation</strong> — что если ML упадёт? Нужен fallback.</li>
+      <li><strong>Feedback loop</strong> — решения модераторов возвращаются в обучение.</li>
+      <li><strong>Называйте конкретные числа</strong> — «recall 99%», «latency p99 < 200мс», «F2-score > 0.85».</li>
+    </ol>
+  </div>
+
+  <h3>Частые ошибки</h3>
+  <div class="card" style="border-left: 4px solid var(--red);">
+    <ul>
+      <li>Сразу начинать с «возьмём BERT/GPT» без понимания задачи</li>
+      <li>Использовать accuracy при сильном дисбалансе классов</li>
+      <li>Не разделять offline и online оценку</li>
+      <li>Не продумывать fallback при сбоях системы</li>
+      <li>Игнорировать цену решения — GPT-4 на 500K запросов/день стоит состояние</li>
+      <li>Не учитывать, что нарушители адаптируются (concept drift)</li>
+      <li>Предлагать одну модель для всех типов нарушений без приоритизации</li>
+      <li>Забывать про human-in-the-loop и мониторинг реального recall</li>
+    </ul>
+  </div>
+
+  <h3>Чеклист прохождения</h3>
+  <div class="card">
+    <ul class="checklist" id="checklist">
+      <li onclick="this.classList.toggle('checked')">Уточнил тип контента, масштаб, требования к latency</li>
+      <li onclick="this.classList.toggle('checked')">Спросил о цене ошибок (FP vs FN)</li>
+      <li onclick="this.classList.toggle('checked')">Разделил бизнес-метрики и ML-метрики</li>
+      <li onclick="this.classList.toggle('checked')">Выбрал правильную метрику для дисбаланса (PR-AUC, F2)</li>
+      <li onclick="this.classList.toggle('checked')">Назвал конкретные целевые значения метрик</li>
+      <li onclick="this.classList.toggle('checked')">Описал источники данных и проблемы разметки</li>
+      <li onclick="this.classList.toggle('checked')">Продумал temporal split и стратегию дисбаланса</li>
+      <li onclick="this.classList.toggle('checked')">Извлёк фичи из текста, изображений и метаданных</li>
+      <li onclick="this.classList.toggle('checked')">Предложил cascade pipeline (а не одну модель)</li>
+      <li onclick="this.classList.toggle('checked')">Описал training pipeline с конкретными гиперпараметрами</li>
+      <li onclick="this.classList.toggle('checked')">Предложил shadow mode и A/B тестирование</li>
+      <li onclick="this.classList.toggle('checked')">Описал async архитектуру с очередями</li>
+      <li onclick="this.classList.toggle('checked')">Продумал GPU-serving с batching</li>
+      <li onclick="this.classList.toggle('checked')">Описал fallback при сбоях</li>
+      <li onclick="this.classList.toggle('checked')">Мониторинг на 3 уровнях: tech, ML, business</li>
+      <li onclick="this.classList.toggle('checked')">Предложил drift detection и feedback loop</li>
+      <li onclick="this.classList.toggle('checked')">Описал стратегию для новых типов нарушений</li>
+    </ul>
+  </div>
+
+  <div class="info-box tip">
+    <strong>Финальный совет</strong>
+    Интервьюер не ожидает идеального решения. Он хочет увидеть структурное мышление, умение рассуждать о trade-offs и способность задавать правильные вопросы. Покажите, что вы думаете как инженер, а не как человек, который выучил названия моделей.
+  </div>
+</section>
+
+</main>
+
+<script>
+// Theme toggle
+function toggleTheme() {
+  const html = document.documentElement;
+  const btn = document.querySelector('.theme-toggle');
+  if (html.getAttribute('data-theme') === 'dark') {
+    html.removeAttribute('data-theme');
+    btn.textContent = '\u{1F319}';
+    localStorage.setItem('theme', 'light');
+  } else {
+    html.setAttribute('data-theme', 'dark');
+    btn.textContent = '\u{2600}\u{FE0F}';
+    localStorage.setItem('theme', 'dark');
+  }
+}
+// Load saved theme
+(function() {
+  if (localStorage.getItem('theme') === 'dark') {
+    document.documentElement.setAttribute('data-theme', 'dark');
+    document.querySelector('.theme-toggle').textContent = '\u{2600}\u{FE0F}';
+  }
+})();
+
+// Scroll progress bar
+window.addEventListener('scroll', function() {
+  var winScroll = document.documentElement.scrollTop || document.body.scrollTop;
+  var height = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+  var scrolled = (winScroll / height) * 100;
+  document.getElementById('progress-bar').style.width = scrolled + '%';
+});
+
+// Active nav on scroll
+var sections = document.querySelectorAll('.section');
+var navLinks = document.querySelectorAll('.sidebar nav a');
+window.addEventListener('scroll', function() {
+  var current = '';
+  sections.forEach(function(section) {
+    var sectionTop = section.offsetTop;
+    if (window.scrollY >= sectionTop - 120) {
+      current = section.getAttribute('id');
+    }
+  });
+  navLinks.forEach(function(link) {
+    link.classList.remove('active');
+    if (link.getAttribute('href') === '#' + current) {
+      link.classList.add('active');
+    }
+  });
+});
+
+// Close sidebar on mobile nav click
+navLinks.forEach(function(link) {
+  link.addEventListener('click', function() {
+    if (window.innerWidth <= 900) {
+      document.querySelector('.sidebar').classList.remove('open');
+    }
+  });
+});
+
+// Tab switching
+function switchTab(btn, tabId) {
+  var tabsContainer = btn.closest('.tabs');
+  var buttons = tabsContainer.querySelectorAll('.tab-btn');
+  var contents = tabsContainer.querySelectorAll('.tab-content');
+  buttons.forEach(function(b) {
+    b.classList.remove('active-good', 'active-bad');
+  });
+  contents.forEach(function(c) {
+    c.classList.remove('active');
+  });
+  if (tabId.indexOf('good') !== -1) {
+    btn.classList.add('active-good');
+  } else {
+    btn.classList.add('active-bad');
+  }
+  document.getElementById(tabId).classList.add('active');
+}
+
+// KaTeX rendering
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof renderMathInElement !== 'undefined') {
+    renderMathInElement(document.body, {
+      delimiters: [
+        {left: '$$', right: '$$', display: true},
+        {left: '$', right: '$', display: false}
+      ],
+      throwOnError: false
+    });
+  }
+  // Fallback: render .math spans with KaTeX
+  document.querySelectorAll('.math').forEach(function(el) {
+    if (typeof katex !== 'undefined') {
+      try {
+        katex.render(el.textContent, el, { throwOnError: false, displayMode: el.closest('.formula-block') !== null });
+      } catch(e) { /* keep original text */ }
+    }
+  });
+});
+</script>
+</body>
+</html>
